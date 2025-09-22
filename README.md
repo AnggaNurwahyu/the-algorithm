@@ -26,7 +26,52 @@ Product surfaces at X are built on a shared set of data, models, and software fr
 |                    | [representation-manager](representation-manager/README.md) | Service to retrieve embeddings (i.e. SimClusers and TwHIN). |
 |                    | [twml](twml/README.md) | Legacy machine learning framework built on TensorFlow v1. |
 
+## Getting Started
+
+This repository contains multiple services and libraries, each with its own build and test configuration. Here is a general guide to get started.
+
+### Prerequisites
+
+*   **Bazel:** Most of the Scala and Java code in this repository is built using [Bazel](https://bazel.build/). You will need to install Bazel to build and test these components. Please follow the official installation instructions for your operating system.
+*   **JDK:** A Java Development Kit (JDK) is required for building and running the Scala and Java services. A JDK version of 11 or higher is recommended.
+*   **Other Dependencies:** Individual components may have other dependencies (e.g., Python, Rust). Please refer to the `README.md` file within each component's directory for specific setup instructions.
+
 The product surfaces currently included in this repository are the For You Timeline and Recommended Notifications.
+
+## How the Recommendation Algorithm Works
+
+The X recommendation algorithm is designed to surface the most relevant and engaging content for each user. The process can be broken down into three main stages: candidate sourcing, ranking, and filtering.
+
+### 1. Candidate Sourcing
+
+This is the first step, where we gather potential posts (candidates) to show a user. The candidates come from two main sources:
+
+*   **In-Network (People you follow):** The largest candidate source is the set of users you follow. We use a real-time search index to find the most recent and relevant posts from these accounts.
+*   **Out-of-Network (People you don't follow):** To introduce you to new content, we find candidates from users you don't follow. This is done in two ways:
+    *   **Social Graph Traversal:** We look at who you follow and what they've liked recently. The `user-tweet-entity-graph` (UTEG) service is a key component here, as it helps us find posts that are popular within your network.
+    *   **Embedding Spaces:** We use embedding models like `SimClusters` and `TwHIN` to find users and posts that are similar to your interests. If you like posts about a certain topic, we'll find other posts and users related to that topic.
+
+At the end of this stage, we have a large pool of potential candidates, often numbering in the hundreds.
+
+### 2. Ranking
+
+Once we have the candidates, we need to rank them to determine which ones are most likely to be interesting to you. This is done using a machine learning model, often referred to as the "Heavy Ranker."
+
+*   **Feature Collection:** The model takes into account thousands of features about the post, the author, and you (the viewer). These features can include:
+    *   **Post Features:** The age of the post, its language, and whether it has images or videos.
+    *   **Engagement Features:** The number of likes, retweets, and replies it has received. The `user-signal-service` provides this real-time data.
+    *   **Author Features:** The author's reputation (`tweepcred`) and your interaction history with them (`real-graph`).
+    *   **Viewer Features:** Your past interactions, what topics you're interested in, and your predicted likelihood of engaging with the post.
+*   **Scoring:** The Heavy Ranker model scores each candidate post. The higher the score, the more likely the post will be placed at the top of your timeline.
+
+### 3. Filtering and Timeline Construction
+
+After ranking, the final stage is to filter out any posts that shouldn't be shown and then construct the timeline that you see in the app.
+
+*   **Visibility Filtering:** The `visibility-filters` service applies a set of rules to remove content that violates X's policies, such as NSFW or abusive content. It also handles other product-related filtering, like removing posts from users you've blocked or muted.
+*   **Mixing and Serving:** The `home-mixer` service takes the final ranked and filtered list of posts and constructs your "For You" timeline. It may also mix in other content, such as ads or "Follow" recommendations.
+
+This entire process, from sourcing candidates to serving the final timeline, happens in real-time every time you refresh your "For You" page. Your interactions (likes, replies, follows, etc.) are fed back into the system through the `unified-user-actions` service, continually refining and improving the recommendations you see.
 
 ### For You Timeline
 
@@ -58,9 +103,25 @@ The core components of Recommended Notifications included in this repository are
 | Ranking | [pushservice-light-ranker](pushservice/src/main/python/models/light_ranking/README.md) | Light Ranker model used by pushservice to rank posts. Bridges candidate generation and heavy ranking by pre-selecting highly-relevant candidates from the initial huge candidate pool. |
 |         | [pushservice-heavy-ranker](pushservice/src/main/python/models/heavy_ranking/README.md) | Multi-task learning model to predict the probabilities that the target users will open and engage with the sent notifications. |
 
-## Build and test code
+## Building and Testing
 
-We include Bazel BUILD files for most components, but not a top-level BUILD or WORKSPACE file. We plan to add a more complete build and test system in the future.
+As mentioned in the prerequisites, this repository uses [Bazel](https://bazel.build/) for building and testing. However, please note that there is no top-level `WORKSPACE` or `BUILD` file that covers the entire repository. Instead, each major component or service (e.g., `home-mixer`, `tweetypie`, `pushservice`) has its own set of `BUILD.bazel` files.
+
+To build or test a specific component, you will need to navigate to its directory. For example, to build the `home-mixer` service, you would run:
+
+```bash
+cd home-mixer
+bazel build //...
+```
+
+Similarly, to run the tests for that component:
+
+```bash
+cd home-mixer
+bazel test //...
+```
+
+We are working on a more unified build and test system for the future.
 
 ## Contributing
 

@@ -18,31 +18,51 @@ import com.twitter.tweetypie.repository.CachedBounceDeleted.toBounceDeletedTweet
 import com.twitter.tweetypie.thriftscala.CachedTweet
 import com.twitter.util.Base64Long
 
+/**
+ * Defines the cache key for a tweet.
+ *
+ * @param cacheVersion The version of the cache, used for invalidation.
+ * @param id The ID of the tweet.
+ */
 case class TweetKey(cacheVersion: Int, id: TweetId)
     extends ScopedCacheKey("t", "t", cacheVersion, Base64Long.toBase64(id))
 
+/**
+ * A factory for creating `TweetKey` instances.
+ *
+ * @param cacheVersion The version of the cache.
+ */
 case class TweetKeyFactory(cacheVersion: Int) {
   val fromId: TweetId => TweetKey = (id: TweetId) => TweetKey(cacheVersion, id)
   val fromTweet: Tweet => TweetKey = (tweet: Tweet) => fromId(tweet.id)
   val fromCachedTweet: CachedTweet => TweetKey = (ms: CachedTweet) => fromTweet(ms.tweet)
 }
 
-// Helper methods for working with cached bounce-deleted tweets,
-// grouped together here to keep the definitions of "bounce
-// deleted" in one place.
+/**
+ * Helper methods for working with cached bounce-deleted tweets.
+ * "Bounce deleted" is a specific type of tweet deletion, and this object
+ * provides utilities for creating and identifying these tweets in the cache.
+ */
 object CachedBounceDeleted {
-  // CachedTweet for use in CachingTweetStore
+  /**
+   * Creates a `CachedTweet` representation of a bounce-deleted tweet.
+   */
   def toBounceDeletedCachedTweet(tweetId: TweetId): CachedTweet =
     CachedTweet(
       tweet = Tweet(id = tweetId),
       isBounceDeleted = Some(true)
     )
 
+  /**
+   * Checks if a `Cached[CachedTweet]` is a bounce-deleted tweet.
+   */
   def isBounceDeleted(cached: Cached[CachedTweet]): Boolean =
     cached.status == CachedValueStatus.Found &&
       cached.value.flatMap(_.isBounceDeleted).contains(true)
 
-  // TweetResult for use in CachingTweetRepository
+  /**
+   * Creates a `TweetResult` representation of a bounce-deleted tweet.
+   */
   def toBounceDeletedTweetResult(tweetId: TweetId): TweetResult =
     TweetResult(
       TweetData(
@@ -51,10 +71,18 @@ object CachedBounceDeleted {
       )
     )
 
+  /**
+   * Checks if a `TweetResult` is a bounce-deleted tweet.
+   */
   def isBounceDeleted(tweetResult: TweetResult): Boolean =
     tweetResult.value.isBounceDeleted
 }
 
+/**
+ * A cache transformer that converts a `Cache[TweetId, Cached[TweetData]]` into a
+ * `Cache[TweetId, Cached[TweetResult]]`. This allows the caching layer to work with
+ * `TweetResult` objects while storing the more granular `TweetData` objects.
+ */
 object TweetResultCache {
   def apply(
     tweetDataCache: Cache[TweetId, Cached[TweetData]]
@@ -76,6 +104,11 @@ object TweetResultCache {
   }
 }
 
+/**
+ * A cache transformer that converts a `Cache[TweetKey, Cached[CachedTweet]]` into a
+ * `Cache[TweetId, Cached[TweetData]]`. This allows for storing `CachedTweet` objects
+ * while working with `TweetData` objects in the application logic.
+ */
 object TweetDataCache {
   def apply(
     cachedTweetCache: Cache[TweetKey, Cached[CachedTweet]],
@@ -98,16 +131,28 @@ object TweetDataCache {
   }
 }
 
+/**
+ * Provides functions for calculating the time-to-live (TTL) of cache tombstones.
+ * Tombstones are used to cache the fact that a tweet was not found, preventing
+ * repeated lookups for non-existent tweets.
+ */
 object TombstoneTtl {
   import CachedResult._
 
+  /**
+   * Returns a fixed TTL for all tombstones.
+   */
   def fixed(ttl: Duration): CachedNotFound[TweetId] => Duration =
     _ => ttl
 
   /**
-   * A simple ttl calculator that is set to `min` if the age is less than `from`,
-   * then linearly interpolated  between `min` and `max` when the age is between `from` and `to`,
-   * and then equal to `max` if the age is greater than `to`.
+   * Calculates a TTL that increases linearly with the age of the tweet.
+   * This is useful for caching tombstones for older tweets for a longer duration.
+   *
+   * @param min The minimum TTL.
+   * @param max The maximum TTL.
+   * @param from The age at which to start increasing the TTL.
+   * @param to The age at which to stop increasing the TTL.
    */
   def linear(
     min: Duration,
@@ -130,7 +175,11 @@ object TombstoneTtl {
   }
 
   /**
-   * Checks if the given `cached` value is an expired tombstone
+   * Checks if a given tombstone has expired based on its TTL.
+   *
+   * @param tombstoneTtl A function to calculate the TTL for the tombstone.
+   * @param cached The cached tombstone.
+   * @return `true` if the tombstone has expired, `false` otherwise.
    */
   def isExpired(
     tombstoneTtl: CachedNotFound[TweetId] => Duration,
@@ -145,6 +194,21 @@ object CachingTweetRepository {
 
   val failuresLog: Logger = Logger("com.twitter.tweetypie.repository.CachingTweetRepoFailures")
 
+  /**
+   * Creates a caching layer for a `TweetResultRepository`.
+   *
+   * This repository sits in front of an underlying `TweetResultRepository` (e.g., `ManhattanTweetRepository`)
+   * and caches the results. It handles caching of found tweets, deleted tweets (tombstones), and
+   * bounce-deleted tweets. It uses a `LockingCache` to prevent thundering herds.
+   *
+   * @param cache The underlying locking cache to use.
+   * @param tombstoneTtl A function to calculate the TTL for not-found tombstones.
+   * @param stats A StatsReceiver for recording metrics.
+   * @param clientIdHelper A helper for getting the client ID from the request context.
+   * @param logCacheExceptions A Gate to control whether to log cache exceptions.
+   * @param underlying The `TweetResultRepository` to cache results for.
+   * @return A caching `TweetResultRepository`.
+   */
   def apply(
     cache: LockingCache[TweetId, Cached[TweetResult]],
     tombstoneTtl: CachedNotFound[TweetId] => Duration,
@@ -174,6 +238,12 @@ object CachingTweetRepository {
       }
   }
 
+  /**
+   * A partial function that determines whether a given `TweetResult` should be cached,
+   * and if so, how. It handles different cases like `NotFound`, `TweetDeleted`, and
+   * `BounceDeleted`. Regular found tweets are not cached here; they are handled by
+   * `TweetHydration.cacheChanges`.
+   */
   val cacheable: CacheStitch.Cacheable[(TweetId, TweetQuery.Options), TweetResult] = {
     case ((tweetId, options), tweetResult) =>
       if (!options.cacheControl.writeToCache) {
@@ -204,9 +274,19 @@ object CachingTweetRepository {
       }
   }
 
+  /**
+   * A helper object for logging structured data about cache failures.
+   */
   object LogLens {
     private[this] val mapper = new ObjectMapper().registerModule(DefaultScalaModule)
 
+    /**
+     * Logs a structured message with default data included.
+     *
+     * @param logger The logger to use.
+     * @param clientIdHelper A helper to get the client ID.
+     * @param data Additional data to include in the log message.
+     */
     def logMessage(logger: Logger, clientIdHelper: ClientIdHelper, data: (String, Any)*): Unit = {
       val allData = data ++ defaultData(clientIdHelper)
       val msg = mapper.writeValueAsString(Map(allData: _*))
@@ -226,6 +306,18 @@ object CachingTweetRepository {
     }
   }
 
+  /**
+   * Creates a `Handler` for the `CacheStitch`. This handler defines how to interpret
+   * the results from the cache (e.g., `CachedFound`, `CachedNotFound`) and translates
+   * them into actions like `HandleAsHit` or `HandleAsMiss`. It also handles expiring
+   * tombstones based on their TTL.
+   *
+   * @param tombstoneTtl A function to calculate the TTL for not-found tombstones.
+   * @param stats A StatsReceiver for recording metrics.
+   * @param logCacheExceptions A Gate to control whether to log cache exceptions.
+   * @param clientIdHelper A helper for getting the client ID from the request context.
+   * @return A `Handler` for processing cache results.
+   */
   def mkHandler(
     tombstoneTtl: CachedNotFound[TweetId] => Duration,
     stats: StatsReceiver,
@@ -297,8 +389,10 @@ object CachingTweetRepository {
 }
 
 /**
- * A LockingCache.Picker for use with CachingTweetRepository which prevents overwriting values in
- * cache that are newer than the value previously read from cache.
+ * A `LockingCache.Picker` for use with `CachingTweetRepository` which prevents overwriting
+ * values in the cache that are newer than the value being written. This helps prevent
+ * race conditions where a slow read/hydrate/write cycle would overwrite a more recent
+ * update to the cache.
  */
 class TweetRepoCachePicker[T](cachedAt: T => Option[Time]) extends LockingCache.Picker[Cached[T]] {
   private val newestPicker = new PreferNewestCached[T]

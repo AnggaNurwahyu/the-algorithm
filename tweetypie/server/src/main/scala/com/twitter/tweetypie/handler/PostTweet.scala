@@ -9,36 +9,105 @@ import com.twitter.tweetypie.store.InsertTweet
 import com.twitter.tweetypie.thriftscala._
 import com.twitter.tweetypie.util.TweetCreationLock.{Key => TweetCreationLockKey}
 
+/**
+ * Provides a generic handler for creating tweets, including posting a new tweet,
+ * retweeting, and replying. It uses a typeclass (`RequestView`) to abstract over
+ * different request types (e.g., `PostTweetRequest`, `RetweetRequest`) and a
+ * system of filters to apply common behaviors like rate limiting and duplicate
+ * detection.
+ */
 object PostTweet {
+  /**
+   * Defines the type for a PostTweet handler, which is a FutureArrow that takes a request
+   * of type R and returns a Future of PostTweetResult.
+   */
   type Type[R] = FutureArrow[R, PostTweetResult]
 
   /**
-   * A type-class to abstract over tweet creation requests.
+   * A type-class to abstract over tweet creation requests. This allows the same
+   * core handler logic to be used for different types of requests, such as
+   * creating a new tweet or retweeting.
+   *
+   * @tparam R The type of the request (e.g., PostTweetRequest).
    */
   trait RequestView[R] {
+    /**
+     * @return Whether the tweet should be created in "dark" mode (not visible to users).
+     */
     def isDark(req: R): Boolean
+    /**
+     * @return The ID of the source tweet, if this is a retweet.
+     */
     def sourceTweetId(req: R): Option[TweetId]
+    /**
+     * @return Hydration options for the write path.
+     */
     def options(req: R): Option[WritePathHydrationOptions]
+    /**
+     * @return The ID of the user creating the tweet.
+     */
     def userId(req: R): UserId
+    /**
+     * @return A client-provided ID for deduplication.
+     */
     def uniquenessId(req: R): Option[Long]
+    /**
+     * @return Whether to return a success response if a duplicate is found.
+     */
     def returnSuccessOnDuplicate(req: R): Boolean
+    /**
+     * @return Whether to return the full duplicate tweet object if found.
+     */
     def returnDuplicateTweet(req: R): Boolean =
       returnSuccessOnDuplicate(req) || uniquenessId(req).nonEmpty
+    /**
+     * @return The key used for locking to prevent duplicate creation.
+     */
     def lockKey(req: R): TweetCreationLockKey
+    /**
+     * @return Geolocation information for the tweet.
+     */
     def geo(req: R): Option[TweetCreateGeo]
+    /**
+     * @return The feature context for the request.
+     */
     def featureContext(req: R): Option[FeatureContext]
+    /**
+     * @return Additional context for the tweet creation.
+     */
     def additionalContext(req: R): Option[collection.Map[TweetCreateContextKey, String]]
+    /**
+     * @return Transient context that is not persisted.
+     */
     def transientContext(req: R): Option[TransientCreateContext]
+    /**
+     * @return Additional fields to be added to the tweet.
+     */
     def additionalFields(req: R): Option[Tweet]
+    /**
+     * @return The state to return when a duplicate is detected.
+     */
     def duplicateState: TweetCreateState
+    /**
+     * @return The metrics scope for this type of request.
+     */
     def scope: String
+    /**
+     * @return Whether this is a nullcast tweet.
+     */
     def isNullcast(req: R): Boolean
+    /**
+     * @return The ID of the creatives container, if any.
+     */
     def creativesContainerId(req: R): Option[CreativesContainerId]
+    /**
+     * @return A list of user IDs mentioned in a note tweet.
+     */
     def noteTweetMentionedUserIds(req: R): Option[Seq[Long]]
   }
 
   /**
-   * An implementation of `RequestView` for `PostTweetRequest`.
+   * The `RequestView` implementation for `PostTweetRequest`.
    */
   implicit object PostTweetRequestView extends RequestView[PostTweetRequest] {
     def isDark(req: PostTweetRequest): Boolean = req.dark
@@ -69,7 +138,7 @@ object PostTweet {
   }
 
   /**
-   * An implementation of `RequestView` for `RetweetRequest`.
+   * The `RequestView` implementation for `RetweetRequest`.
    */
   implicit object RetweetRequestView extends RequestView[RetweetRequest] {
     def isDark(req: RetweetRequest): Boolean = req.dark
@@ -97,18 +166,23 @@ object PostTweet {
 
   /**
    * A `Filter` is used to decorate a `FutureArrow` that has a known return type
-   * and an input type for which there is a `RequestView` type-class instance.
+   * and an input type for which there is a `RequestView` type-class instance. This
+   * allows for adding middleware-like functionality to the request handling process.
    */
   trait Filter[Res] { self =>
     type T[Req] = FutureArrow[Req, Res]
 
     /**
      * Wraps a base arrow with additional behavior.
+     *
+     * @param base The base FutureArrow to wrap.
+     * @tparam Req The request type, which must have a `RequestView` instance.
+     * @return The wrapped FutureArrow.
      */
     def apply[Req: RequestView](base: T[Req]): T[Req]
 
     /**
-     * Composes two filter.  The resulting filter itself composes FutureArrows.
+     * Composes two filters. The resulting filter itself composes FutureArrows.
      */
     def andThen(next: Filter[Res]): Filter[Res] =
       new Filter[Res] {
@@ -119,10 +193,18 @@ object PostTweet {
 
   /**
    * This filter attempts to prevent some race-condition related duplicate tweet creations,
-   * via use of a `TweetCreateLock`.  When a duplicate is detected, this filter can synthesize
+   * via use of a `TweetCreateLock`. When a duplicate is detected, this filter can synthesize
    * a successful `PostTweetResult` if applicable, or return the appropriate coded response.
    */
   object DuplicateHandler {
+    /**
+     * Creates a new DuplicateHandler filter.
+     *
+     * @param tweetCreationLock The lock used to prevent duplicate creations.
+     * @param getTweets The handler for fetching tweets, used to retrieve duplicates.
+     * @param stats A StatsReceiver for recording metrics.
+     * @return A Filter for handling duplicate tweet creations.
+     */
     def apply(
       tweetCreationLock: TweetCreationLock,
       getTweets: GetTweetsHandler.Type,
@@ -246,6 +328,14 @@ object PostTweet {
    * A `Filter` that applies rate limiting to failing requests.
    */
   object RateLimitFailures {
+    /**
+     * Creates a new RateLimitFailures filter.
+     *
+     * @param validateLimit A function to validate the rate limit.
+     * @param incrementSuccess A function to increment the success count.
+     * @param incrementFailure A function to increment the failure count.
+     * @return A Filter for rate limiting failed requests.
+     */
     def apply(
       validateLimit: RateLimitChecker.Validate,
       incrementSuccess: LimiterService.IncrementByOne,
@@ -289,6 +379,13 @@ object PostTweet {
    * A `Filter` for counting non-`TweetCreateFailure` failures.
    */
   object CountFailures {
+    /**
+     * Creates a new CountFailures filter.
+     *
+     * @param stats A StatsReceiver for recording metrics.
+     * @param scopeSuffix A suffix to add to the metrics scope.
+     * @return A Filter for counting failures.
+     */
     def apply[Res](stats: StatsReceiver, scopeSuffix: String = "_builder"): Filter[Res] =
       new Filter[Res] {
         def apply[R: RequestView](base: T[R]): T[R] = {
@@ -303,7 +400,7 @@ object PostTweet {
   }
 
   /**
-   * A `Filter` for logging failures.
+   * A `Filter` that logs any failures that occur during tweet creation.
    */
   object LogFailures extends Filter[PostTweetResult] {
     private[this] val failedTweetCreationsLogger = Logger(
@@ -319,7 +416,9 @@ object PostTweet {
   }
 
   /**
-   * A `Filter` for converting a thrown `TweetCreateFailure` into a `PostTweetResult`.
+   * A `Filter` that converts a thrown `TweetCreateFailure` into a `PostTweetResult`
+   * that can be returned to the client. This prevents `TweetCreateFailure` exceptions
+   * from propagating and causing unhandled server errors.
    */
   object RescueTweetCreateFailure extends Filter[PostTweetResult] {
     def apply[R: RequestView](base: T[R]): T[R] =
@@ -331,11 +430,20 @@ object PostTweet {
   }
 
   /**
-   * Builds a base handler for `PostTweetRequest` and `RetweetRequest`.  The handler
-   * calls an underlying tweet builder, creates a `InsertTweet.Event`, hydrates
-   * that, passes it to `tweetStore`, and then converts it to a `PostTweetResult`.
+   * Builds the base handler for `PostTweetRequest` and `RetweetRequest`. The handler
+   * calls an underlying tweet builder, creates an `InsertTweet.Event`, hydrates
+   * it, passes it to `tweetStore`, and then converts it to a `PostTweetResult`.
    */
   object Handler {
+    /**
+     * Creates the main handler logic.
+     *
+     * @param tweetBuilder The builder responsible for creating the initial tweet object.
+     * @param hydrateInsertEvent A function to hydrate the insert event.
+     * @param tweetStore The store responsible for persisting the tweet.
+     * @tparam R The request type, which must have a `RequestView` instance.
+     * @return A FutureArrow representing the complete tweet creation logic.
+     */
     def apply[R: RequestView](
       tweetBuilder: FutureArrow[R, TweetBuilderResult],
       hydrateInsertEvent: FutureArrow[InsertTweet.Event, InsertTweet.Event],
@@ -352,6 +460,11 @@ object PostTweet {
 
     /**
      * Converts a request/`TweetBuilderResult` pair into an `InsertTweet.Event`.
+     *
+     * @param req The request being processed.
+     * @param bldrRes The result from the TweetBuilder.
+     * @tparam R The request type.
+     * @return The created InsertTweet.Event.
      */
     def toInsertTweetEvent[R: RequestView](
       req: R,
@@ -383,6 +496,9 @@ object PostTweet {
 
     /**
      * Converts an `InsertTweet.Event` into a successful `PostTweetResult`.
+     *
+     * @param event The InsertTweet.Event to convert.
+     * @return A successful PostTweetResult.
      */
     def toPostTweetResult(event: InsertTweet.Event): PostTweetResult =
       PostTweetResult(

@@ -41,6 +41,17 @@ import com.twitter.util.Try
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Defines the product pipeline for the "For You" timeline.
+ *
+ * This is the entry point for all "For You" timeline requests. It is responsible for
+ * transforming the incoming client request into a `ForYouQuery`, selecting the
+ * appropriate mixer pipeline to run, and defining top-level configurations like
+ * alerts and access policies.
+ *
+ * @param forYouMixerPipelineConfig The mixer pipeline that constructs the "For You" timeline.
+ * @param forYouParamConfig The parameter configuration for the "For You" product.
+ */
 @Singleton
 class ForYouProductPipelineConfig @Inject() (
   forYouMixerPipelineConfig: ForYouMixerPipelineConfig,
@@ -53,6 +64,17 @@ class ForYouProductPipelineConfig @Inject() (
 
   override val paramConfig: ProductParamConfig = forYouParamConfig
 
+  /**
+   * Transforms a `HomeMixerRequest` into a `ForYouQuery`.
+   *
+   * This method extracts the necessary context from the incoming request,
+   * deserializes the pagination cursor, and constructs the query object that
+   * will be passed through the rest of the pipeline.
+   *
+   * @param request The incoming client request.
+   * @param params The timeline-level parameters.
+   * @return A `ForYouQuery` instance.
+   */
   override def pipelineQueryTransformer(
     request: HomeMixerRequest,
     params: Params

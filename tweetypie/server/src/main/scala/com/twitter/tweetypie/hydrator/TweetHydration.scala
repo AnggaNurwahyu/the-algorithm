@@ -18,11 +18,30 @@ import com.twitter.tweetypie.util.Takedowns
 import com.twitter.util.Return
 import com.twitter.util.Throw
 
+/**
+ * The central pipeline for hydrating tweet data. This object composes numerous individual
+ * hydrators into a single, multi-stage process. The goal is to enrich the raw tweet
+ * data from storage with additional information needed for display, ranking, and other
+ * product features.
+ *
+ * The hydration process is divided into several phases:
+ * 1.  **Cacheable Fields:** Hydrates fields that can be stored in the tweet cache.
+ * 2.  **Uncacheable Fields:** Hydrates fields that cannot be cached, often because they
+ *     are perspectival or real-time.
+ * 3.  **Repairs and Visibility:** Applies data corrections, visibility filters, and other
+ *     final adjustments.
+ */
 object TweetHydration {
 
   /**
    * Wires up a set of hydrators that include those whose results are cached on the tweet,
    * and some whose results are not cached but depend upon the results of the former.
+   * This method constructs the entire tweet hydration pipeline by composing individual
+   * hydrators in a specific sequence.
+   *
+   * @param hydratorStats A StatsReceiver for recording metrics for the hydrators.
+   * @param ... (numerous hydrator parameters) ...
+   * @return A `TweetDataValueHydrator` representing the complete hydration pipeline.
    */
   def apply(
     hydratorStats: StatsReceiver,
@@ -700,8 +719,12 @@ object TweetHydration {
     }
 
   /**
-   * Produces an [[Effect]] that can be applied to a [[TweetDataValueHydrator]] to write updated
-   * values back to cache.
+   * Creates an `Effect` that writes the cacheable portion of a `TweetResult` back to the cache.
+   * This is used to update the cache with the results of the cacheable hydration phase.
+   *
+   * @param cache The cache to write to.
+   * @param stats A StatsReceiver for recording metrics.
+   * @return An `Effect` that can be applied to a `TweetResult`.
    */
   def cacheChanges(
     cache: LockingCache[TweetId, Cached[TweetData]],
@@ -780,11 +803,16 @@ object TweetHydration {
   }
 
   /**
-   * Applies a `TweetDataValueHydrator` to a `TweetRepository.Type`-typed repository.
-   * The incoming `TweetQuery.Options` are first expanded using `optionsExpander`, and the
-   * resulting options passed to `repo` and `hydrator`.  The resulting tweet result
-   * objects are passed to `cacheChangesEffect` for possible write-back to cache.  Finally,
-   * the tweets are scrubbed according to the original input `TweetQuery.Options`.
+   * Decorates a `TweetResultRepository` with the full hydration pipeline. This function
+   * takes a repository that returns raw tweet data and wraps it with the hydrator to
+   * produce fully enriched tweets.
+   *
+   * @param hydrator The complete `TweetDataValueHydrator` pipeline.
+   * @param cacheChangesEffect An effect to write cacheable results back to the cache.
+   * @param optionsExpander A function to expand the query options to ensure all necessary
+   *                        fields are requested for hydration.
+   * @param repo The underlying `TweetResultRepository` to decorate.
+   * @return A new `TweetResultRepository` that returns hydrated tweets.
    */
   def hydrateRepo(
     hydrator: TweetDataValueHydrator,
@@ -812,12 +840,13 @@ object TweetHydration {
     }
 
   /**
-   * A trivial wrapper around a Stitch[_] to provide a `joinWith`
+   * A trivial wrapper around a `Stitch` to provide a `joinWith`
    * method that lets us choose the precedence of exceptions.
    *
-   * This wrapper is useful for the case in which it's important that
-   * we specify which of the two exceptions wins (such as visibility
-   * filtering).
+   * This wrapper is useful for cases where it's important to
+   * specify which of two exceptions should be propagated, such as when dealing
+   * with multiple visibility filters. An exception from the left-hand side
+   * will always take precedence.
    *
    * Since this is an [[AnyVal]], using this is no more expensive than
    * inlining the joinWith method.
@@ -826,17 +855,8 @@ object TweetHydration {
   case class StitchExceptionPrecedence[A](toStitch: Stitch[A]) extends AnyVal {
 
     /**
-     * Concurrently evaluate two Stitch[_] values. This is different
-     * from Stitch.join in that any exception from the expression on
-     * the left hand side will take precedence over an exception on
-     * the right hand side. This means that an exception from the
-     * right-hand side will not short-circuit evaluation, but an
-     * exception on the left-hand side *will* short-circuit. This is
-     * desirable because it allows us to return the failure with as
-     * little latency as possible. (Compare to lifting *both* to Try,
-     * which would force us to wait for both computations to complete
-     * before returning, even if the one with the higher precedence is
-     * already known to be an exception.)
+     * Concurrently evaluate two `Stitch` values, with the left-hand side exception
+     * taking precedence.
      */
     def joinWith[B, C](rhs: Stitch[B])(f: (A, B) => C): StitchExceptionPrecedence[C] =
       StitchExceptionPrecedence {

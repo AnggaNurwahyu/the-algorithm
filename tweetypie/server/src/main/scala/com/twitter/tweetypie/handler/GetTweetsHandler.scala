@@ -16,14 +16,22 @@ import com.twitter.tweetypie.repository._
 import com.twitter.tweetypie.thriftscala._
 
 /**
- * Handler for the `getTweets` endpoint.
+ * Handles requests for the `getTweets` endpoint, which is responsible for fetching the display
+ * representation of one or more tweets. This includes fetching the core tweet data, hydrating
+ * it with additional information (like user objects, card data, etc.), and enforcing visibility
+ * rules.
  */
 object GetTweetsHandler {
+  /**
+   * Defines the type for the GetTweetsHandler, which is a FutureArrow that takes a
+   * GetTweetsRequest and returns a Future sequence of GetTweetResult.
+   */
   type Type = FutureArrow[GetTweetsRequest, Seq[GetTweetResult]]
 
   /**
    * A `TweetQuery.Include` instance with options set as the default base options
-   * for the `getTweets` endpoint.
+   * for the `getTweets` endpoint. These fields represent the minimum set of data
+   * required to render a Tweet.
    */
   val BaseInclude: TweetQuery.Include =
     TweetQuery.Include(
@@ -45,6 +53,17 @@ object GetTweetsHandler {
       pastedMedia = true
     )
 
+  /**
+   * Creates a new GetTweetsHandler.
+   *
+   * @param tweetRepo The repository for fetching tweet data.
+   * @param creativesContainerRepo The repository for materializing tweets from creative containers.
+   * @param deletedTweetVisibilityRepo The repository for checking the visibility of deleted tweets.
+   * @param stats A StatsReceiver for recording metrics.
+   * @param shouldMaterializeContainers A Gate to control whether to materialize creative containers.
+   *
+   * @return A FutureArrow that handles GetTweetsRequest.
+   */
   def apply(
     tweetRepo: TweetResultRepository.Type,
     creativesContainerRepo: CreativesContainerMaterializationRepository.GetTweetType,
@@ -111,6 +130,12 @@ object GetTweetsHandler {
     }
   }
 
+  /**
+   * Converts GetTweetOptions from a request into TweetQuery.Options for the repository.
+   *
+   * @param options The GetTweetOptions from the request.
+   * @return The corresponding TweetQuery.Options.
+   */
   def toTweetQueryOptions(options: GetTweetOptions): TweetQuery.Options = {
     val shouldSkipCache = TestingSignalsContext().flatMap(_.simulateBackPressure).nonEmpty
     val cacheControl =
@@ -181,7 +206,18 @@ object GetTweetsHandler {
   }
 
   /**
-   * Converts a `TweetResult` into a `GetTweetResult`.
+   * Converts a `TweetResult` from the repository layer into a `GetTweetResult` for the API response.
+   * This involves handling source tweets, quoted tweets, and missing fields.
+   *
+   * @param deletedTweetVisibilityRepo The repository for checking visibility of deleted tweets.
+   * @param creativesContainerRepo The repository for materializing tweets from creative containers.
+   * @param options The original GetTweetOptions from the request.
+   * @param tweetResult The TweetResult to convert.
+   * @param includeSourceTweet Whether to include the source tweet (for retweets).
+   * @param includeQuotedTweet Whether to include the quoted tweet.
+   * @param stats A StatsReceiver for recording metrics.
+   * @param shouldMaterializeContainers A Gate to control whether to materialize creative containers.
+   * @return A Stitch of the final GetTweetResult.
    */
   def toGetTweetResult(
     deletedTweetVisibilityRepo: DeletedTweetVisibilityRepository.Type,
@@ -281,6 +317,16 @@ object GetTweetsHandler {
 
   private[this] val AuthorAccountIsInactive = FilteredReason.AuthorAccountIsInactive(true)
 
+  /**
+   * Creates a GetTweetResult for a failed tweet lookup. It translates internal
+   * exceptions and filtered states into the appropriate public-facing GetTweetResult status.
+   *
+   * @param deletedTweetVisibilityRepo The repository for checking visibility of deleted tweets.
+   * @param tweetId The ID of the tweet that failed to fetch.
+   * @param options The original GetTweetOptions from the request.
+   * @param ex The throwable that caused the failure.
+   * @return A Stitch of the resulting GetTweetResult.
+   */
   def failureResult(
     deletedTweetVisibilityRepo: DeletedTweetVisibilityRepository.Type,
     tweetId: TweetId,

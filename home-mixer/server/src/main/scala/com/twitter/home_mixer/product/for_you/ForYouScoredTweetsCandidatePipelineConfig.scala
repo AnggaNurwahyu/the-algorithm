@@ -31,6 +31,16 @@ import com.twitter.product_mixer.component_library.feature_hydrator.candidate.pa
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * The main candidate pipeline for fetching scored tweets for the "For You" timeline.
+ *
+ * This pipeline is responsible for:
+ * - Fetching scored tweets from the `ScoredTweetsProductCandidateSource`.
+ * - Transforming the raw candidate data into `TweetCandidate` objects.
+ * - Hydrating necessary features onto the candidates.
+ * - Applying filters to remove unwanted tweets.
+ * - Decorating the final candidates with information needed for rendering.
+ */
 @Singleton
 class ForYouScoredTweetsCandidatePipelineConfig @Inject() (
   scoredTweetsProductCandidateSource: ScoredTweetsProductCandidateSource,

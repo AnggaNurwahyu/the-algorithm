@@ -106,6 +106,17 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 
+/**
+ * The main mixer pipeline for the "For You" timeline.
+ *
+ * This pipeline is responsible for orchestrating the various components that come
+ * together to build the "For You" timeline. It defines the sequence of operations:
+ * 1.  Fetch query-level features.
+ * 2.  Fetch candidates from various sources (e.g., scored tweets, ads, WTF modules).
+ * 3.  Select, order, and filter the candidates to construct the final timeline.
+ * 4.  Apply side effects, such as logging and updating other systems.
+ * 5.  Marshall the final timeline into the format expected by the client.
+ */
 @Singleton
 class ForYouMixerPipelineConfig @Inject() (
   forYouAdsCandidatePipelineBuilder: ForYouAdsCandidatePipelineBuilder,

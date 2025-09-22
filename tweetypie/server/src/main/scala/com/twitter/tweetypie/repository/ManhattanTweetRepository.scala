@@ -12,13 +12,34 @@ import com.twitter.tweetypie.storage.TweetStorageClient.GetTweet
 import com.twitter.tweetypie.storage._
 import scala.util.control.NoStackTrace
 
+/**
+ * Custom exception to represent a failure when fetching a tweet from the storage layer.
+ *
+ * @param tweetId The ID of the tweet that failed to fetch.
+ * @param underlying The original exception from the storage client.
+ */
 case class StorageGetTweetFailure(tweetId: TweetId, underlying: Throwable)
     extends Exception(s"tweetId=$tweetId", underlying)
     with NoStackTrace
 
+/**
+ * A repository for fetching tweet data directly from Manhattan, Twitter's primary
+ * distributed database for tweet storage. This repository interacts with the
+ * `TweetStorageClient` to retrieve raw tweet data.
+ */
 object ManhattanTweetRepository {
   private[this] val logger = Logger(getClass)
 
+  /**
+   * Creates a new ManhattanTweetRepository.
+   *
+   * @param getTweet The storage client function for standard tweet retrieval.
+   * @param getStoredTweet The storage client function for retrieving tweets with detailed storage state.
+   * @param shortCircuitLikelyPartialTweetReads A Gate to control whether to short-circuit reads for very recent tweets.
+   * @param statsReceiver A StatsReceiver for recording metrics.
+   * @param clientIdHelper A helper for getting the client ID from the request context.
+   * @return A `TweetResultRepository.Type` function that fetches tweets from Manhattan.
+   */
   def apply(
     getTweet: TweetStorageClient.GetTweet,
     getStoredTweet: TweetStorageClient.GetStoredTweet,
